@@ -1,65 +1,26 @@
 package com.virtualtouch.studio.service
 
-import android.app.Activity
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.content.Context
-import android.content.Intent
+import android.app.*
+import android.content.*
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
-import android.util.DisplayMetrics
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.WindowManager
-import androidx.compose.foundation.Canvas
+import android.view.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistry
@@ -69,36 +30,30 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.virtualtouch.studio.data.OfflineStore
 import com.virtualtouch.studio.model.OcrAutoTapRule
 import com.virtualtouch.studio.model.OcrDetectedBox
-import com.virtualtouch.studio.model.StudioSettings
 import com.virtualtouch.studio.model.UiWidgetNode
+import com.virtualtouch.studio.model.StudioSettings
 import com.virtualtouch.studio.ui.DynamicUiEngine
 import com.virtualtouch.studio.ui.MainActivity
 import com.virtualtouch.studio.ui.RenderDynamicWidgets
 import com.virtualtouch.studio.vision.ScreenOcrEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
 
 class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
-
-    private val savedStateRegistryController = SavedStateRegistryController.create(this)
-    override val savedStateRegistry: SavedStateRegistry
-        get() = savedStateRegistryController.savedStateRegistry
+    private val registryController = SavedStateRegistryController.create(this)
+    override val savedStateRegistry: SavedStateRegistry get() = registryController.savedStateRegistry
 
     private lateinit var windowManager: WindowManager
     private lateinit var store: OfflineStore
     private lateinit var ocrEngine: ScreenOcrEngine
 
-    private var boundingBoxView: ComposeView? = null
     private var bubbleView: ComposeView? = null
     private var panelView: ComposeView? = null
-
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private lateinit var panelParams: WindowManager.LayoutParams
 
     val isPanelExpanded = mutableStateOf(false)
-    val activeOverlayTab = mutableStateOf("LIVE_GUI") // LIVE_GUI | CODE_EDITOR | OCR_FEED
+    val activeOverlayTab = mutableStateOf("LIVE_GUI")
     val settings = mutableStateOf(StudioSettings())
     val liveCode = mutableStateOf(DynamicUiEngine.DEFAULT_LIVE_CODE)
     val appTitle = mutableStateOf("Virtual Touch OCR")
@@ -109,24 +64,21 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
     val detectedBoxes = mutableStateOf<List<OcrDetectedBox>>(emptyList())
     val ocrLogs = mutableStateListOf<String>()
 
-    private val lastRuleFireMap = ConcurrentHashMap<String, Long>()
-
     override fun onCreate() {
-        savedStateRegistryController.performRestore(null)
+        registryController.performRestore(null)
         super.onCreate()
+        instance = this
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         store = OfflineStore(this)
 
         val (sw, sh, dpi) = screenMetrics()
         ocrEngine = ScreenOcrEngine(this, sw, sh, dpi)
-
         settings.value = store.loadSettings()
         ocrRules.addAll(store.loadRules())
         liveCode.value = store.loadLiveCode()
         applyLiveCode(liveCode.value)
 
-        startForegroundWithTypes(createNotification())
-        attachBoundingBoxOverlay()
+        startForegroundWithTypes(createNotification(), includeMediaProjection = false)
         attachBubbleOverlay()
         _isRunning.value = true
     }
@@ -138,9 +90,7 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
                 val code = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 @Suppress("DEPRECATION")
                 val data: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA)
-                if (code == Activity.RESULT_OK && data != null) {
-                    startScreenOcr(code, data)
-                }
+                if (code == Activity.RESULT_OK && data != null) startScreenOcr(code, data)
             }
             ACTION_STOP -> stopSelf()
         }
@@ -148,174 +98,75 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         ocrEngine.shutdown()
-        listOf(panelView, bubbleView, boundingBoxView).forEach { v ->
-            if (v != null) runCatching { windowManager.removeView(v) }
+        listOf(panelView, bubbleView).forEach { view ->
+            view?.let { runCatching { windowManager.removeView(it) } }
         }
         _isRunning.value = false
         _isScreenCaptureActive.value = false
         super.onDestroy()
     }
 
-    private fun startForegroundWithTypes(notification: Notification) {
+    private fun buildForegroundServiceType(includeMediaProjection: Boolean): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+        var type = 0
+        if (includeMediaProjection) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        }
+        return type
+    }
+
+    private fun startForegroundWithTypes(notification: Notification, includeMediaProjection: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
+            val type = buildForegroundServiceType(includeMediaProjection)
+            if (type != 0) startForeground(NOTIFICATION_ID, notification, type)
+            else startForeground(NOTIFICATION_ID, notification)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
     }
 
     private fun startScreenOcr(resultCode: Int, resultData: Intent) {
-        ocrEngine.startProjection(
-            resultCode = resultCode,
-            resultData = resultData,
+        startForegroundWithTypes(createNotification(), includeMediaProjection = true)
+        ocrEngine.startProjection(resultCode, resultData,
             getIntervalMs = { settings.value.scanIntervalMs },
             getRules = { ocrRules.toList() },
             isOcrEnabled = { settings.value.ocrEnabled }
-        ) { boxes, matchedBox, matchedRule ->
+        ) { boxes, matchedBox, rule ->
             detectedBoxes.value = boxes
-            if (matchedBox != null && matchedRule != null && settings.value.autoTapEnabled) {
-                val now = System.currentTimeMillis()
-                val last = lastRuleFireMap[matchedRule.id] ?: 0L
-                if (now - last >= matchedRule.cooldownMs) {
-                    lastRuleFireMap[matchedRule.id] = now
-                    val tapX = matchedBox.centerX + matchedRule.offsetX
-                    val tapY = matchedBox.centerY + matchedRule.offsetY
-                    VirtualTouchAccessibilityService.instance?.dispatchTap(tapX, tapY)
-                    addLog("AUTO-TAP '${matchedBox.text}' at (${tapX.toInt()}, ${tapY.toInt()})")
-                }
-            }
         }
         _isScreenCaptureActive.value = true
-        addLog("Live screen capture + offline ML Kit OCR active.")
+        ocrLogs.add(0, "Live screen capture + offline ML Kit OCR active.")
     }
 
     fun applyLiveCode(source: String): String? {
         val result = DynamicUiEngine.compile(source)
-        val cfg = result.config ?: return result.errors.firstOrNull() ?: "Invalid GUI code"
-
+        val config = result.config ?: return result.errors.firstOrNull() ?: "Invalid GUI code"
         liveCode.value = source
         store.saveLiveCode(source)
-
-        appTitle.value = cfg.appTitle
-        bubbleLabel.value = cfg.bubbleLabel
-        accentHex.value = cfg.accentHex
-        dynamicWidgets.value = cfg.customWidgets
-
-        if (cfg.rules.isNotEmpty()) {
+        appTitle.value = config.appTitle
+        bubbleLabel.value = config.bubbleLabel
+        accentHex.value = config.accentHex
+        dynamicWidgets.value = config.customWidgets
+        if (config.rules.isNotEmpty()) {
             ocrRules.clear()
-            ocrRules.addAll(cfg.rules)
-            store.saveRules(cfg.rules)
+            ocrRules.addAll(config.rules)
+            store.saveRules(config.rules)
         }
-
-        // Resize floating panel immediately if PANEL_SIZE changed
-        panelView?.let { pv ->
-            val (sw, sh, _) = screenMetrics()
-            panelParams.width = (sw * cfg.panelWidthPercent).toInt()
-            panelParams.height = (sh * cfg.panelHeightPercent).toInt()
-            runCatching { windowManager.updateViewLayout(pv, panelParams) }
-        }
-
-        addLog("GUI & rules rebuilt live (${cfg.customWidgets.size} rows, ${cfg.rules.size} rules).")
         return null
-    }
-
-    fun handleDynamicAction(action: String, arg1: String, arg2: String) {
-        val (sw, sh, _) = screenMetrics()
-        when (action) {
-            "TOGGLE_BOXES" -> {
-                val next = settings.value.copy(showBoundingBoxes = !settings.value.showBoundingBoxes)
-                settings.value = next
-                store.saveSettings(next)
-            }
-            "TOGGLE_AUTOTAP" -> {
-                val next = settings.value.copy(autoTapEnabled = !settings.value.autoTapEnabled)
-                settings.value = next
-                store.saveSettings(next)
-            }
-            "TOGGLE_OCR" -> {
-                val next = settings.value.copy(ocrEnabled = !settings.value.ocrEnabled)
-                settings.value = next
-                store.saveSettings(next)
-            }
-            "SCAN_ONCE" -> {
-                ocrEngine.scanOnce(ocrRules.toList()) { boxes, _, _ ->
-                    detectedBoxes.value = boxes
-                    addLog("Manual OCR scan found ${boxes.size} text boxes.")
-                }
-            }
-            "TAP_XY" -> {
-                val nx = (arg1.removeSuffix("%").toFloatOrNull() ?: 50f) / 100f
-                val ny = (arg2.removeSuffix("%").toFloatOrNull() ?: 50f) / 100f
-                val px = nx.coerceIn(0.01f, 0.99f) * sw
-                val py = ny.coerceIn(0.01f, 0.99f) * sh
-                VirtualTouchAccessibilityService.instance?.dispatchTap(px, py)
-                addLog("Dispatched tap (${px.toInt()}, ${py.toInt()})")
-            }
-            "SWIPE_UP" -> {
-                VirtualTouchAccessibilityService.instance?.dispatchSwipe(
-                    sw * 0.5f, sh * 0.78f, sw * 0.5f, sh * 0.25f, 280L
-                )
-                addLog("Dispatched swipe up")
-            }
-            "CLEAR_LOGS" -> ocrLogs.clear()
-        }
-    }
-
-    private fun attachBoundingBoxOverlay() {
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        )
-
-        val view = createLifecycleComposeView().apply {
-            setContent {
-                val showBoxes by settings
-                val boxes by detectedBoxes
-                if (showBoxes.showBoundingBoxes && boxes.isNotEmpty()) {
-                    OcrBoundingBoxesCanvas(
-                        boxes = boxes,
-                        normalColor = Color(showBoxes.boxColorHex),
-                        matchedColor = Color(showBoxes.matchBoxColorHex)
-                    )
-                }
-            }
-        }
-        boundingBoxView = view
-        windowManager.addView(view, params)
     }
 
     private fun attachBubbleOverlay() {
         val (sw, sh, _) = screenMetrics()
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
         bubbleParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -323,145 +174,41 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
             y = (sh * 0.18f).toInt()
         }
 
-        val view = createLifecycleComposeView().apply {
+        bubbleView = createComposeView().apply {
             setContent {
                 val expanded by isPanelExpanded
                 val label by bubbleLabel
-                val accent = Color(accentHex.value)
-                val capturing by _isScreenCaptureActive.collectAsState()
-
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
+                    modifier = Modifier.clip(RoundedCornerShape(14.dp))
                         .background(Color(0xFF141B29).copy(alpha = 0.94f))
-                        .border(1.5.dp, if (expanded) accent else Color(0xFF334155), RoundedCornerShape(14.dp))
+                        .border(1.dp, if (expanded) Color(accentHex.value) else Color(0xFF334155), RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(if (capturing) Color(0xFF22C55E) else accent)
-                    )
-                    Text(
-                        text = if (expanded) "Hide OCR" else label,
-                        color = Color(0xFFF8FAFC),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "×",
-                        color = Color(0xFF94A3B8),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { stopSelf() }
-                            .padding(horizontal = 4.dp)
-                    )
+                    Text(if (expanded) "Hide OCR" else label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
-            setOnTouchListener { v, event ->
-                handleDrag(v, event, bubbleParams) {
-                    togglePanel(!isPanelExpanded.value)
-                }
-            }
+            setOnTouchListener { view, event -> handleDrag(view, event) }
         }
-        bubbleView = view
-        windowManager.addView(view, bubbleParams)
+        windowManager.addView(bubbleView, bubbleParams)
     }
 
-    private fun togglePanel(show: Boolean) {
-        isPanelExpanded.value = show
-        if (show) {
-            if (panelView == null) attachStudioPanel()
-            panelView?.visibility = View.VISIBLE
-        } else {
-            panelView?.visibility = View.GONE
+    private fun handleDrag(view: View, event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_DOWN) {
+            view.tag = floatArrayOf(event.rawX, event.rawY, bubbleParams.x.toFloat(), bubbleParams.y.toFloat())
+        } else if (event.action == MotionEvent.ACTION_MOVE) {
+            val start = view.tag as FloatArray
+            bubbleParams.x = (start[2] + event.rawX - start[0]).toInt()
+            bubbleParams.y = (start[3] + event.rawY - start[1]).toInt()
+            runCatching { windowManager.updateViewLayout(view, bubbleParams) }
+        } else if (event.action == MotionEvent.ACTION_UP) {
+            isPanelExpanded.value = !isPanelExpanded.value
         }
+        return true
     }
 
-    private fun attachStudioPanel() {
-        val (sw, sh, _) = screenMetrics()
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        panelParams = WindowManager.LayoutParams(
-            (sw * 0.92f).toInt(),
-            (sh * 0.54f).toInt(),
-            overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
-        }
-
-        val view = createLifecycleComposeView().apply {
-            setContent {
-                OverlayStudioPanel(service = this@TouchOverlayService, onClose = { togglePanel(false) })
-            }
-        }
-        panelView = view
-        windowManager.addView(view, panelParams)
-    }
-
-    private fun addLog(msg: String) {
-        ocrLogs.add(0, msg)
-        if (ocrLogs.size > 60) ocrLogs.removeRange(60, ocrLogs.size)
-    }
-
-    private fun screenMetrics(): Triple<Int, Int, Int> {
-        val m = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(m)
-        return Triple(m.widthPixels, m.heightPixels, m.densityDpi)
-    }
-
-    private var dragStartX = 0
-    private var dragStartY = 0
-    private var touchStartX = 0f
-    private var touchStartY = 0f
-    private var moved = false
-
-    private fun handleDrag(
-        view: View,
-        event: MotionEvent,
-        params: WindowManager.LayoutParams,
-        onClick: () -> Unit
-    ): Boolean {
-        return when (event.action) {
-            MotionEvent.ACTION_DOWN -> {
-                dragStartX = params.x
-                dragStartY = params.y
-                touchStartX = event.rawX
-                touchStartY = event.rawY
-                moved = false
-                true
-            }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = (event.rawX - touchStartX).toInt()
-                val dy = (event.rawY - touchStartY).toInt()
-                if (abs(dx) > 8 || abs(dy) > 8) moved = true
-                params.x = dragStartX + dx
-                params.y = dragStartY + dy
-                runCatching { windowManager.updateViewLayout(view, params) }
-                true
-            }
-            MotionEvent.ACTION_UP -> {
-                if (!moved) onClick()
-                true
-            }
-            else -> false
-        }
-    }
-
-    private fun createLifecycleComposeView(): ComposeView = ComposeView(this).apply {
+    private fun createComposeView(): ComposeView = ComposeView(this).apply {
         setViewTreeLifecycleOwner(this@TouchOverlayService)
         setViewTreeSavedStateRegistryOwner(this@TouchOverlayService)
     }
@@ -469,21 +216,22 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
     private fun createNotification(): Notification {
         val mgr = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            mgr.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "OCR Overlay Service", NotificationManager.IMPORTANCE_LOW)
-            )
+            mgr.createNotificationChannel(NotificationChannel(CHANNEL_ID, "OCR Overlay", NotificationManager.IMPORTANCE_LOW))
         }
-        val openIntent = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val openIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return androidx.core.app.NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Virtual Touch OCR Active")
-            .setContentText("Drawing bounding boxes and monitoring OCR auto-touch rules offline.")
+            .setContentText("OCR overlay and automatic touch controller")
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .build()
+    }
+
+    private fun screenMetrics(): Triple<Int, Int, Int> {
+        val metrics = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION") windowManager.defaultDisplay.getRealMetrics(metrics)
+        return Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
     }
 
     companion object {
@@ -494,9 +242,11 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
 
+        @Volatile var instance: TouchOverlayService? = null
+            private set
+
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning
-
         private val _isScreenCaptureActive = MutableStateFlow(false)
         val isScreenCaptureActive: StateFlow<Boolean> = _isScreenCaptureActive
 
@@ -516,223 +266,6 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
             else context.startService(intent)
         }
 
-        fun stop(context: Context) {
-            context.stopService(Intent(context, TouchOverlayService::class.java))
-        }
-    }
-}
-
-@Composable
-private fun OcrBoundingBoxesCanvas(
-    boxes: List<OcrDetectedBox>,
-    normalColor: Color,
-    matchedColor: Color
-) {
-    val measurer = rememberTextMeasurer()
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        boxes.forEach { box ->
-            val isMatch = box.matchedRuleId != null
-            val strokeColor = if (isMatch) matchedColor else normalColor
-            val w = (box.right - box.left).coerceAtLeast(4f)
-            val h = (box.bottom - box.top).coerceAtLeast(4f)
-
-            drawRect(
-                color = strokeColor.copy(alpha = if (isMatch) 0.22f else 0.08f),
-                topLeft = Offset(box.left, box.top),
-                size = Size(w, h)
-            )
-            drawRect(
-                color = strokeColor,
-                topLeft = Offset(box.left, box.top),
-                size = Size(w, h),
-                style = Stroke(width = if (isMatch) 4f else 2f)
-            )
-
-            val label = if (isMatch) "★ ${box.text}" else box.text
-            val layout = measurer.measure(
-                text = label.take(28),
-                style = TextStyle(
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold
-                )
-            )
-            val tagTop = (box.top - layout.size.height - 4f).coerceAtLeast(0f)
-            drawRect(
-                color = Color(0xCC0B0F17),
-                topLeft = Offset(box.left, tagTop),
-                size = Size(layout.size.width + 8f, layout.size.height + 4f)
-            )
-            drawText(
-                textLayoutResult = layout,
-                topLeft = Offset(box.left + 4f, tagTop + 2f)
-            )
-        }
-    }
-}
-
-@Composable
-private fun OverlayStudioPanel(service: TouchOverlayService, onClose: () -> Unit) {
-    val tab by service.activeOverlayTab
-    val title by service.appTitle
-    val accent = Color(service.accentHex.value)
-    val currentSettings by service.settings
-    val widgets by service.dynamicWidgets
-    val boxes by service.detectedBoxes
-    val isA11y by VirtualTouchAccessibilityService.isConnected.collectAsState()
-    val isCapturing by TouchOverlayService.isScreenCaptureActive.collectAsState()
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .alpha(currentSettings.overlayOpacity)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF0B0F17))
-            .border(1.dp, Color(0xFF334155), RoundedCornerShape(14.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF141B29), RoundedCornerShape(10.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(title, color = Color(0xFFF8FAFC), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "Capture: ${if (isCapturing) "ON" else "OFF"} · Touch: ${if (isA11y) "READY" else "OFF"} · Boxes: ${boxes.size}",
-                    color = if (isCapturing && isA11y) Color(0xFF22C55E) else Color(0xFFF59E0B),
-                    fontSize = 10.sp
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(Color(0xFF1E293B))
-                    .clickable { onClose() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Text("Min", color = Color(0xFFF8FAFC), fontSize = 11.sp)
-            }
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("LIVE_GUI" to "Live GUI", "CODE_EDITOR" to "Edit GUI Code", "OCR_FEED" to "OCR Logs").forEach { (id, label) ->
-                val selected = tab == id
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (selected) Color(0xFF1E293B) else Color(0xFF141B29))
-                        .border(1.dp, if (selected) accent else Color(0xFF334155), RoundedCornerShape(7.dp))
-                        .clickable { service.activeOverlayTab.value = id }
-                        .padding(vertical = 7.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(label, color = Color(0xFFF8FAFC), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF141B29))
-                .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
-                .padding(10.dp)
-        ) {
-            when (tab) {
-                "LIVE_GUI" -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        RenderDynamicWidgets(
-                            nodes = widgets,
-                            settings = currentSettings,
-                            onAction = { act, a1, a2 -> service.handleDynamicAction(act, a1, a2) }
-                        )
-                    }
-                }
-                "CODE_EDITOR" -> {
-                    var draft by remember { mutableStateOf(service.liveCode.value) }
-                    var status by remember { mutableStateOf("Edit GUI & OCR rules below, then press Save & Apply.") }
-                    var isErr by remember { mutableStateOf(false) }
-
-                    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Self-Editable GUI Code", color = Color(0xFFF8FAFC), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(Color(0xFF22C55E))
-                                    .clickable {
-                                        val err = service.applyLiveCode(draft)
-                                        if (err == null) {
-                                            isErr = false
-                                            status = "Saved! GUI updated immediately."
-                                            service.activeOverlayTab.value = "LIVE_GUI"
-                                        } else {
-                                            isErr = true
-                                            status = err
-                                        }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("Save & Apply", color = Color(0xFF0B0F17), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-
-                        BasicTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            cursorBrush = SolidColor(accent),
-                            textStyle = TextStyle(
-                                color = Color(0xFFF8FAFC),
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                lineHeight = 15.sp
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .background(Color(0xFF0B0F17), RoundedCornerShape(8.dp))
-                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
-                                .padding(8.dp)
-                        )
-
-                        Text(
-                            text = status,
-                            color = if (isErr) Color(0xFFEF4444) else accent,
-                            fontSize = 10.sp
-                        )
-                    }
-                }
-                "OCR_FEED" -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(service.ocrLogs) { line ->
-                            Text(
-                                text = line,
-                                color = Color(0xFFCBD5E1),
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        fun stop(context: Context) = context.stopService(Intent(context, TouchOverlayService::class.java))
     }
 }
