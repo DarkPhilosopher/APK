@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Virtual Touch OCR Studio</string>
+    <string name="accessibility_service_label">Virtual Touch OCR Gesture Engine</string>
+    <string name="accessibility_service_description">Dispatches automated taps and swipes when OCR detects matching text boxes.</string>
+</resources>
