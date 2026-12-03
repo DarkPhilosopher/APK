@@ -28,8 +28,8 @@ data class OcrAutoTapRule(
 @Serializable
 data class StudioSettings(
     val ocrEnabled: Boolean = true,
-    val showBoundingBoxes: Boolean = true,
-    val autoTapEnabled: Boolean = true,
+    val showBoundingBoxes: Boolean = false,
+    val autoTapEnabled: Boolean = false,
     val scanIntervalMs: Long = 350L,
     val overlayOpacity: Float = 0.94f,
     val panelLocked: Boolean = false,
