@@ -1,0 +1,3 @@
+-keepattributes *Annotation*
+-keep class com.virtualtouch.studio.model.** { *; }
+-dontwarn kotlinx.serialization.**
