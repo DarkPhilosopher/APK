@@ -15,10 +15,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -61,6 +59,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         canDrawOverlays = Settings.canDrawOverlays(this)
         val store = OfflineStore(this)
+
         setContent {
             var codeText by remember { mutableStateOf(store.loadLiveCode()) }
             var page by remember { mutableStateOf(0) }
@@ -76,7 +75,10 @@ class MainActivity : ComponentActivity() {
 
             MaterialTheme {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0F17)) {
-                    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f)) {
                                 Text(compiled?.appTitle ?: "Virtual Touch OCR Studio", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -96,7 +98,11 @@ class MainActivity : ComponentActivity() {
 
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             pageNames.forEachIndexed { index, name ->
-                                Button(onClick = { page = index }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = if (page == index) accent else Color(0xFF1E293B))) {
+                                Button(
+                                    onClick = { page = index },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = if (page == index) accent else Color(0xFF1E293B))
+                                ) {
                                     Text(name, color = if (page == index) Color(0xFF0B0F17) else Color.White, fontSize = 13.sp, maxLines = 1)
                                 }
                             }
@@ -115,39 +121,45 @@ class MainActivity : ComponentActivity() {
                                     val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                                     screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
                                 }
-                                Spacer(Modifier.height(2.dp))
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = { TouchOverlayService.start(this@MainActivity) }, enabled = canDrawOverlays && !isOverlayRunning, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15803D))) { Text("Start Overlay", maxLines = 1) }
-                                    Button(onClick = { TouchOverlayService.stop(this@MainActivity) }, enabled = isOverlayRunning, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7F1D1D))) { Text("Stop Overlay", maxLines = 1) }
+                                    Button(onClick = { TouchOverlayService.start(this@MainActivity) }, enabled = canDrawOverlays && !isOverlayRunning, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15803D))) {
+                                        Text("Start Overlay", maxLines = 1)
+                                    }
+                                    Button(onClick = { TouchOverlayService.stop(this@MainActivity) }, enabled = isOverlayRunning, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7F1D1D))) {
+                                        Text("Stop Overlay", maxLines = 1)
+                                    }
                                 }
                             }
                         } else {
-                            Column(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF141B29), RoundedCornerShape(12.dp)).border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(12.dp)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(
+                                Modifier.weight(1f).fillMaxWidth().background(Color(0xFF141B29), RoundedCornerShape(12.dp)).border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(12.dp)).padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Text("Full GUI + OCR rule editor", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 Text("Edit the complete code here; Save & Apply updates the overlay.", color = Color(0xFF94A3B8), fontSize = 11.sp)
-                                BasicTextField(value = codeText, onValueChange = { codeText = it }, cursorBrush = SolidColor(accent), textStyle = TextStyle(color = Color(0xFFF8FAFC), fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 17.sp), modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xFF0B0F17), RoundedCornerShape(8.dp)).border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp)).padding(10.dp))
+                                BasicTextField(
+                                    value = codeText,
+                                    onValueChange = { codeText = it },
+                                    cursorBrush = SolidColor(accent),
+                                    textStyle = TextStyle(color = Color(0xFFF8FAFC), fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 17.sp),
+                                    modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xFF0B0F17), RoundedCornerShape(8.dp)).border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp)).padding(10.dp)
+                                )
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(statusText, color = if (isError) Color(0xFFEF4444) else accent, fontSize = 10.sp, modifier = Modifier.weight(1f))
                                     Button(onClick = {
                                         val result = DynamicUiEngine.compile(codeText)
                                         if (result.errors.isEmpty()) {
-                                            val error = TouchOverlayService.instance?.applyLiveCode(codeText)
-                                            if (error == null) {
-                                                if (TouchOverlayService.instance == null) {
-                                                    store.saveLiveCode(codeText)
-                                                    result.config?.let { store.saveRules(it.rules) }
-                                                }
-                                                isError = false
-                                                statusText = "Saved and applied."
-                                            } else {
-                                                isError = true
-                                                statusText = error
-                                            }
+                                            store.saveLiveCode(codeText)
+                                            result.config?.let { store.saveRules(it.rules) }
+                                            isError = false
+                                            statusText = "Saved locally. Restart the overlay to apply."
                                         } else {
                                             isError = true
                                             statusText = result.errors.first()
                                         }
-                                    }, colors = ButtonDefaults.buttonColors(containerColor = accent)) { Text("Save & Apply", color = Color(0xFF0B0F17), maxLines = 1) }
+                                    }, colors = ButtonDefaults.buttonColors(containerColor = accent)) {
+                                        Text("Save & Apply", color = Color(0xFF0B0F17), maxLines = 1)
+                                    }
                                 }
                             }
                         }
@@ -171,7 +183,11 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun SetupRowCard(title: String, subtitle: String, ready: Boolean, accent: Color, buttonText: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().weight(1f).background(Color(0xFF141B29), RoundedCornerShape(12.dp)).border(1.dp, if (ready) Color(0xFF22C55E) else Color(0xFF334155), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().background(Color(0xFF141B29), RoundedCornerShape(12.dp)).border(1.dp, if (ready) Color(0xFF22C55E) else Color(0xFF334155), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Text(subtitle, color = Color(0xFF94A3B8), fontSize = 11.sp, lineHeight = 14.sp)
