@@ -106,7 +106,7 @@ private fun ButtonDesignerScreen(file: File) {
     var page by remember { mutableStateOf(0) }
     var pageCount by remember { mutableStateOf(initial.pageCount.coerceAtLeast(1)) }
     var editingVertices by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf("Drag to position; use two fingers to move/rotate. Save stores the layout locally.") }
+    var status by remember { mutableStateOf("Drag to position; use two fingers to move, pinch to resize, and rotate. Save stores the layout locally.") }
     var rotationStep by remember { mutableStateOf("15") }
     val selected = buttons.firstOrNull { it.id == selectedId }
     val pageButtons = buttons.filter { it.page == page }
@@ -176,7 +176,7 @@ private fun ButtonDesignerScreen(file: File) {
                                 if (item.variable.isNotBlank()) variableValues[item.variable] = true
                             }
                             .pointerInput(item.id, rotationStep, canvasWidthPx, canvasHeightPx) {
-                                detectTransformGestures { _, pan, _, rotation ->
+                                detectTransformGestures { _, pan, zoom, rotation ->
                                     val step = rotationStep.toFloatOrNull()?.coerceIn(1f, 180f) ?: 15f
                                     val nextAngle = item.rotation + rotation
                                     val snapped = (nextAngle / step).roundToInt() * step
@@ -184,6 +184,8 @@ private fun ButtonDesignerScreen(file: File) {
                                     if (index >= 0) buttons[index] = buttons[index].copy(
                                         x = (buttons[index].x + pan.x).coerceIn(0f, (canvasWidthPx - size.width).coerceAtLeast(0f)),
                                         y = (buttons[index].y + pan.y).coerceIn(0f, (canvasHeightPx - size.height).coerceAtLeast(0f)),
+                                        widthDp = (buttons[index].widthDp * zoom).coerceIn(24f, 500f),
+                                        heightDp = (buttons[index].heightDp * zoom).coerceIn(20f, 300f),
                                         rotation = snapped
                                     )
                                 }
