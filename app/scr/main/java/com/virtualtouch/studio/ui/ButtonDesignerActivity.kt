@@ -85,6 +85,7 @@ private data class DesignedButton(
     val page: Int = 0,
     val kind: String = "BUTTON",
     val groupId: String = "",
+    val layer: Int = 0,
     val vertices: List<ShapeVertex> = emptyList()
 )
 
@@ -114,7 +115,7 @@ private fun ButtonDesignerScreen(file: File) {
     var status by remember { mutableStateOf("Drag to position; use two fingers to move, pinch to resize, and rotate. Save stores the layout locally.") }
     var rotationStep by remember { mutableStateOf("15") }
     val selected = buttons.firstOrNull { it.id == selectedId }
-    val pageButtons = buttons.filter { it.page == page }.sortedBy { if (it.kind == "PANEL") 0 else 1 }
+    val pageButtons = buttons.filter { it.page == page }.sortedBy { it.layer }
     val selectedIndex = buttons.indexOfFirst { it.id == selectedId }
     val accent = Color(0xFF38BDF8)
     var canvasWidthPx by remember { mutableStateOf(1f) }
@@ -136,13 +137,19 @@ private fun ButtonDesignerScreen(file: File) {
         status = "Button spawned. Drag it into place, then edit its properties below."
     }
 
+    val dens = LocalDensity.current.density
+    fun changeLayer(transform: (Int, Int, Int) -> Int) {
+        val lo = buttons.minOfOrNull { it.layer } ?: 0
+        val hi = buttons.maxOfOrNull { it.layer } ?: 0
+        updateSelected { it.copy(layer = transform(it.layer, lo, hi)) }
+    }
     fun addPanel() {
         val id = "panel-${UUID.randomUUID().toString().take(8)}"
-        val item = DesignedButton(id = id, label = "Panel", x = 20f, y = 20f, widthDp = 240f, heightDp = 160f, cornerDp = 16f, colorHex = "334155", kind = "PANEL", groupId = "grp-$id", page = page)
+        val item = DesignedButton(id = id, label = "Panel", x = ((canvasWidthPx - 140f * dens) / 2f).coerceAtLeast(0f), y = 8f, widthDp = 140f, heightDp = 90f, cornerDp = 12f, colorHex = "334155", kind = "PANEL", layer = -1, page = page)
         buttons.add(item)
         selectedId = item.id
         mode = "ATTACH"
-        status = "Panel spawned. In Attach mode, select a button then tap the panel to stick it on."
+        status = "Panel spawned ungrouped at top center. In Attach mode, select a button then tap the panel to stick it on."
     }
     fun attachSelectedTo(targetId: String) {
         val target = buttons.firstOrNull { it.id == targetId } ?: return
@@ -165,7 +172,7 @@ private fun ButtonDesignerScreen(file: File) {
                 Button(onClick = ::save) { Text("Save") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("MOVE" to "Position", "SIZE" to "Size", "SHAPE" to "Shape", "ATTACH" to "Attach").forEach { (id, label) ->
+                listOf("MOVE" to "Position", "SIZE" to "Size", "SHAPE" to "Shape", "ATTACH" to "Attach", "LAYER" to "Layer").forEach { (id, label) ->
                     Button(
                         onClick = { mode = id },
                         modifier = Modifier.weight(1f),
@@ -178,11 +185,20 @@ private fun ButtonDesignerScreen(file: File) {
                 Button(onClick = { moveGroup = !moveGroup }) { Text(if (moveGroup) "Moves: whole group" else "Moves: one part") }
                 Button(onClick = { updateSelected { it.copy(groupId = "") }; status = "Selected button is now ungrouped." }, enabled = selected?.groupId?.isNotBlank() == true) { Text("Ungroup") }
             }
+            if (mode == "LAYER") Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                val enabled = selected != null
+                Button(onClick = { changeLayer { _, lo, _ -> lo - 1 } }, enabled = enabled, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) { Text("Back", fontSize = 11.sp) }
+                Button(onClick = { changeLayer { l, _, _ -> l - 1 } }, enabled = enabled, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) { Text("−1", fontSize = 11.sp) }
+                Text("Layer ${selected?.layer ?: "-"}", color = Color.White, fontSize = 12.sp)
+                Button(onClick = { changeLayer { l, _, _ -> l + 1 } }, enabled = enabled, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) { Text("+1", fontSize = 11.sp) }
+                Button(onClick = { changeLayer { _, _, hi -> hi + 1 } }, enabled = enabled, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)) { Text("Front", fontSize = 11.sp) }
+            }
             Text(
                 when (mode) {
                     "MOVE" -> "Position: drag with one finger; two fingers rotate."
                     "SIZE" -> "Size: pinch with two fingers on a button."
                     "SHAPE" -> "Shape: tap to add a point, drag dots to reshape the selected button or panel."
+                    "LAYER" -> "Layer: select an item, then send it behind or bring it in front. Higher numbers are in front."
                     else -> "Attach: select a button, then tap another button/panel to join its group."
                 },
                 color = accent, fontSize = 11.sp
@@ -318,8 +334,9 @@ private fun ButtonDesignerScreen(file: File) {
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = { page = (page - 1).coerceAtLeast(0) }, enabled = page > 0) { Text("← Previous") }
-                Text("${page + 1} / $pageCount", color = Color.White)
-                Button(onClick = { pageCount += 1; page += 1 }) { Text("+ Page →") }
+                Text("Page ${page + 1} / $pageCount", color = Color.White)
+                Button(onClick = { page = (page + 1).coerceAtMost(pageCount - 1) }, enabled = page < pageCount - 1) { Text("Next →") }
+                Button(onClick = { pageCount += 1; page = pageCount - 1 }) { Text("+ Page") }
             }
             Column(Modifier.fillMaxWidth().weight(0.82f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("Button properties · ${selected?.id ?: "none selected"}", color = accent, fontWeight = FontWeight.Bold)
@@ -329,6 +346,7 @@ private fun ButtonDesignerScreen(file: File) {
                     EditorField("X px / ratio ${ratio(selected.x, canvasWidthPx)}", selected.x.toString()) { v -> v.toFloatOrNull()?.let { updateSelected { b -> b.copy(x = it.coerceIn(0f, canvasWidthPx)) } } }
                     EditorField("Y px / ratio ${ratio(selected.y, canvasHeightPx)}", selected.y.toString()) { v -> v.toFloatOrNull()?.let { updateSelected { b -> b.copy(y = it.coerceIn(0f, canvasHeightPx)) } } }
                     EditorField("Rotation ${selected.rotation}° · increment", rotationStep) { rotationStep = it; it.toFloatOrNull()?.let { step -> updateSelected { b -> b.copy(rotation = (b.rotation / step.coerceAtLeast(1f)).roundToInt() * step.coerceAtLeast(1f)) } } }
+                    EditorField("Layer number (higher = front)", selected.layer.toString()) { v -> v.toIntOrNull()?.let { n -> updateSelected { it.copy(layer = n.coerceIn(-99, 99)) } } }
                     EditorField("Width dp", selected.widthDp.toString()) { v -> v.toFloatOrNull()?.let { n -> updateSelected { it.copy(widthDp = n.coerceIn(24f, 500f)) } } }
                     EditorField("Height dp", selected.heightDp.toString()) { v -> v.toFloatOrNull()?.let { n -> updateSelected { it.copy(heightDp = n.coerceIn(20f, 300f)) } } }
                     EditorField("Corner radius dp (0 = sharp)", selected.cornerDp.toString()) { v -> v.toFloatOrNull()?.let { n -> updateSelected { it.copy(cornerDp = n.coerceIn(0f, 80f), vertices = if (n == 0f) it.vertices else emptyList()) } } }
