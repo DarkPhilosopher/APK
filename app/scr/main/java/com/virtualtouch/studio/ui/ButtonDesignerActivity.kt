@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -180,7 +182,7 @@ private fun ButtonDesignerScreen(file: File) {
                 when (mode) {
                     "MOVE" -> "Position: drag with one finger; two fingers rotate."
                     "SIZE" -> "Size: pinch with two fingers on a button."
-                    "SHAPE" -> "Shape: tap the canvas to add vertices to the selected button."
+                    "SHAPE" -> "Shape: tap to add a point, drag dots to reshape the selected button or panel."
                     else -> "Attach: select a button, then tap another button/panel to join its group."
                 },
                 color = accent, fontSize = 11.sp
@@ -206,7 +208,11 @@ private fun ButtonDesignerScreen(file: File) {
                             }
                         }
                     }
-                    val shape = if (item.vertices.size >= 3) RoundedCornerShape(0.dp) else RoundedCornerShape(item.cornerDp.dp)
+                    val shape = if (item.vertices.size >= 3) GenericShape { size, _ ->
+                        moveTo(item.vertices.first().x * size.width, item.vertices.first().y * size.height)
+                        item.vertices.drop(1).forEach { lineTo(it.x * size.width, it.y * size.height) }
+                        close()
+                    } else RoundedCornerShape(item.cornerDp.dp)
                     Box(
                         Modifier.offset { IntOffset(item.x.roundToInt(), item.y.roundToInt()) }
                             .width(item.widthDp.dp).height(item.heightDp.dp)
@@ -248,30 +254,61 @@ private fun ButtonDesignerScreen(file: File) {
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (item.vertices.size >= 3) Canvas(Modifier.fillMaxSize()) {
-                            val path = Path().apply {
-                                moveTo(item.vertices.first().x * size.width, item.vertices.first().y * size.height)
-                                item.vertices.drop(1).forEach { lineTo(it.x * size.width, it.y * size.height) }
-                                close()
-                            }
-                            drawPath(path, Color.Transparent, style = Stroke(width = item.borderDp.dp.toPx()))
-                        }
                         Text(item.label, color = Color.White, fontSize = 12.sp, maxLines = 2)
                     }
                 }
                 if (mode == "SHAPE" && selected != null) {
-                    Canvas(Modifier.fillMaxSize().pointerInput(selected.id) {
-                        detectTapGestures { point ->
-                            val index = buttons.indexOfFirst { it.id == selected.id }
-                            if (index >= 0) {
-                                val b = buttons[index]
-                                val vx = ((point.x - b.x) / (b.widthDp.dp.toPx())).coerceIn(0f, 1f)
-                                val vy = ((point.y - b.y) / (b.heightDp.dp.toPx())).coerceIn(0f, 1f)
-                                buttons[index] = b.copy(vertices = b.vertices + ShapeVertex(vx, vy))
+                    Canvas(
+                        Modifier.fillMaxSize()
+                            .pointerInput(selected.id) {
+                                detectTapGestures { point ->
+                                    val index = buttons.indexOfFirst { it.id == selected.id }
+                                    if (index < 0) return@detectTapGestures
+                                    val b = buttons[index]
+                                    val w = b.widthDp.dp.toPx()
+                                    val h = b.heightDp.dp.toPx()
+                                    val nearExisting = b.vertices.any { v -> (Offset(b.x + v.x * w, b.y + v.y * h) - point).getDistance() < 24.dp.toPx() }
+                                    if (!nearExisting) {
+                                        val vx = ((point.x - b.x) / w).coerceIn(0f, 1f)
+                                        val vy = ((point.y - b.y) / h).coerceIn(0f, 1f)
+                                        buttons[index] = b.copy(vertices = b.vertices + ShapeVertex(vx, vy))
+                                    }
+                                }
                             }
-                        }
-                    }) {
-                        selected.vertices.forEach { v -> drawCircle(accent, 5.dp.toPx(), Offset(selected.x + v.x * selected.widthDp.dp.toPx(), selected.y + v.y * selected.heightDp.dp.toPx())) }
+                            .pointerInput(selected.id) {
+                                var dragging = -1
+                                detectDragGestures(
+                                    onDragStart = { point ->
+                                        val b = buttons.firstOrNull { it.id == selected.id } ?: return@detectDragGestures
+                                        val w = b.widthDp.dp.toPx()
+                                        val h = b.heightDp.dp.toPx()
+                                        val nearest = b.vertices.withIndex().minByOrNull { (_, v) -> (Offset(b.x + v.x * w, b.y + v.y * h) - point).getDistance() }
+                                        dragging = if (nearest != null && (Offset(b.x + nearest.value.x * w, b.y + nearest.value.y * h) - point).getDistance() < 32.dp.toPx()) nearest.index else -1
+                                    },
+                                    onDragEnd = { dragging = -1 },
+                                    onDragCancel = { dragging = -1 }
+                                ) { change, drag ->
+                                    if (dragging < 0) return@detectDragGestures
+                                    change.consume()
+                                    val index = buttons.indexOfFirst { it.id == selected.id }
+                                    if (index < 0) return@detectDragGestures
+                                    val b = buttons[index]
+                                    if (dragging >= b.vertices.size) return@detectDragGestures
+                                    val v = b.vertices[dragging]
+                                    val moved = ShapeVertex(
+                                        (v.x + drag.x / b.widthDp.dp.toPx()).coerceIn(0f, 1f),
+                                        (v.y + drag.y / b.heightDp.dp.toPx()).coerceIn(0f, 1f)
+                                    )
+                                    buttons[index] = b.copy(vertices = b.vertices.toMutableList().also { it[dragging] = moved })
+                                }
+                            }
+                    ) {
+                        val w = selected.widthDp.dp.toPx()
+                        val h = selected.heightDp.dp.toPx()
+                        val pts = selected.vertices.map { Offset(selected.x + it.x * w, selected.y + it.y * h) }
+                        pts.zipWithNext().forEach { (a, b) -> drawLine(accent, a, b, 2.dp.toPx()) }
+                        if (pts.size >= 3) drawLine(accent.copy(alpha = 0.5f), pts.last(), pts.first(), 2.dp.toPx())
+                        pts.forEach { drawCircle(Color.White, 9.dp.toPx(), it); drawCircle(accent, 6.dp.toPx(), it) }
                     }
                 }
                 Text(
@@ -301,6 +338,7 @@ private fun ButtonDesignerScreen(file: File) {
                     EditorField("Target button ID", selected.targetButtonId) { v -> updateSelected { it.copy(targetButtonId = v) } }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = { updateSelected { it.copy(vertices = it.vertices.dropLast(1)) } }, enabled = selected.vertices.isNotEmpty()) { Text("Undo vertex") }
+                        Button(onClick = { updateSelected { it.copy(vertices = listOf(ShapeVertex(0f, 0f), ShapeVertex(1f, 0f), ShapeVertex(1f, 1f), ShapeVertex(0f, 1f))) }; mode = "SHAPE" }) { Text("Edit points") }
                         Button(onClick = { updateSelected { it.copy(vertices = emptyList()) } }) { Text("Reset shape") }
                         Button(onClick = { updateSelected { it.copy(page = page) } }) { Text("Stick to page") }
                         Button(onClick = { if (selectedIndex >= 0) buttons.removeAt(selectedIndex); selectedId = buttons.firstOrNull()?.id }) { Text("Delete") }
