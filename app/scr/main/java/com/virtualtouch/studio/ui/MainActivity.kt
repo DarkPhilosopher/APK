@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
             var statusText by remember { mutableStateOf("GUI code is stored locally on this device.") }
             var isError by remember { mutableStateOf(false) }
             var savedFiles by remember { mutableStateOf(listKotlinFiles()) }
-            val pageNames = listOf("Controls", "GUI Editor", "Kotlin Files")
+            val pageNames = listOf("How to use", "Controls", "GUI Editor", "Kotlin Files")
             val compiled = remember(guiCode) { DynamicUiEngine.compile(guiCode).config }
             val accent = Color(compiled?.accentHex ?: 0xFF38BDF8L)
             val isOverlayRunning by TouchOverlayService.isRunning.collectAsState()
@@ -121,7 +121,8 @@ class MainActivity : ComponentActivity() {
                         }
 
                         when (page) {
-                            0 -> Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            0 -> TutorialContent(Modifier.weight(1f))
+                            1 -> Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SetupRowCard("Overlay permission", "Allow the floating OCR panel over other apps.", canDrawOverlays, accent, if (canDrawOverlays) "Granted" else "Grant") {
                                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                                 }
@@ -139,7 +140,7 @@ class MainActivity : ComponentActivity() {
                                     Button(onClick = { startActivity(Intent(this@MainActivity, ButtonDesignerActivity::class.java)) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 8.dp)) { Text("Designer", maxLines = 1, fontSize = 12.sp) }
                                 }
                             }
-                            1 -> Column(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF141B29), RoundedCornerShape(12.dp)).border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(12.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            2 -> Column(Modifier.weight(1f).fillMaxWidth().background(Color(0xFF141B29), RoundedCornerShape(12.dp)).border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(12.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Visual GUI / OCR rules", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                 Text("This is the app's small GUI definition language, not Kotlin source.", color = Color(0xFF94A3B8), fontSize = 10.sp)
                                 BasicTextField(value = guiCode, onValueChange = { guiCode = it }, cursorBrush = SolidColor(accent), textStyle = TextStyle(color = Color(0xFFF8FAFC), fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp), modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xFF0B0F17), RoundedCornerShape(8.dp)).border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp)).padding(8.dp))

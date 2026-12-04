@@ -438,7 +438,7 @@ private fun OverlayStudioPanel(service: TouchOverlayService, onClose: () -> Unit
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("LIVE_GUI" to "Live GUI", "MACRO" to "Macro", "CODE_EDITOR" to "GUI Code", "OCR_FEED" to "Logs").forEach { (id, label) ->
+            listOf("LIVE_GUI" to "Live", "MACRO" to "Macro", "GUIDE" to "Guide", "CODE_EDITOR" to "Code", "OCR_FEED" to "Logs").forEach { (id, label) ->
                 val selected = tab == id
                 Box(Modifier.weight(1f).clip(RoundedCornerShape(7.dp)).background(if (selected) Color(0xFF1E293B) else Color(0xFF141B29)).border(1.dp, if (selected) accent else Color(0xFF334155), RoundedCornerShape(7.dp)).clickable { service.activeOverlayTab.value = id }.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
                     Text(label, color = Color(0xFFF8FAFC), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -452,6 +452,7 @@ private fun OverlayStudioPanel(service: TouchOverlayService, onClose: () -> Unit
                     RenderDynamicWidgets(nodes = widgets, settings = currentSettings, onAction = { act, a1, a2 -> service.handleDynamicAction(act, a1, a2) })
                 }
                 "MACRO" -> MacroTab(service)
+                "GUIDE" -> com.virtualtouch.studio.ui.TutorialContent()
                 "CODE_EDITOR" -> {
                     var draft by remember { mutableStateOf(service.liveCode.value) }
                     var status by remember { mutableStateOf("Edit GUI & OCR rules below, then press Save & Apply.") }

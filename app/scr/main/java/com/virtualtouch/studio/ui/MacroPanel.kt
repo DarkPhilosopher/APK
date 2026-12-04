@@ -91,8 +91,10 @@ fun MacroTab(service: TouchOverlayService) {
             Chip(if (recording) "■ Stop rec" else "● Record", color = if (recording) Color(0xFF991B1B) else Color(0xFF7F1D1D), modifier = Modifier.weight(1f)) { if (recording) mc.stopRecording() else mc.startRecording() }
             Chip("⬚ Pick", modifier = Modifier.weight(1f)) { mc.beginPick() }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Chip(if (appOnly) "Scope: this app" else "Scope: fullscreen", on = appOnly, modifier = Modifier.weight(1f)) { mc.currentAppOnly.value = !appOnly }
+        var opts by remember { mutableStateOf(false) }
+        Chip(if (opts) "⚙ Options ▲" else "⚙ Options ▼", on = opts, modifier = Modifier.fillMaxWidth()) { opts = !opts }
+        if (opts) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip(if (appOnly) "This app" else "Fullscreen", on = appOnly, modifier = Modifier.weight(1f)) { mc.currentAppOnly.value = !appOnly }
             Chip(if (project.ordered) "In order" else "Any order", on = project.ordered, modifier = Modifier.weight(1f)) { MacroRepo.setProject(project.copy(ordered = !project.ordered)) }
             Chip(if (project.loop) "Loop" else "Once", on = project.loop, modifier = Modifier.weight(1f)) { MacroRepo.setProject(project.copy(loop = !project.loop)) }
         }
@@ -150,10 +152,14 @@ private fun StepEditor(mc: com.virtualtouch.studio.service.MacroController, st: 
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF0B0F17)).border(1.dp, Line, RoundedCornerShape(8.dp)).padding(8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Field(st.name, "Name", { v -> upd { it.copy(name = v) } })
         Field(st.text, "Text to look for (used when no image, or as hint)", { v -> upd { it.copy(text = v) } })
-        Text("Action", color = Mute, fontSize = 11.sp)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        var sec by remember { mutableStateOf("ACTION") }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("ACTION" to "Action", "MATCH" to "Match", "CTX" to "Context").forEach { (k, l) -> Chip(l, on = sec == k, modifier = Modifier.weight(1f)) { sec = k } }
+        }
+        if (sec == "ACTION") Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("PRESS", "SWIPE", "NONE").forEach { a -> Chip(a, on = st.action.uppercase() == a, modifier = Modifier.weight(1f)) { upd { it.copy(action = a) } } }
         }
+        if (sec == "ACTION") Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Stepper("Hold / duration", "${st.holdMs} ms", { upd { it.copy(holdMs = (it.holdMs - if (it.holdMs > 1000) 100 else 10).coerceAtLeast(20L)) } }, { upd { it.copy(holdMs = (it.holdMs + if (it.holdMs >= 1000) 100 else 10).coerceAtMost(60000L)) } })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(70L, 300L, 700L, 1000L, 2000L, 5000L).forEach { ms -> Chip(if (ms >= 1000) "${ms / 1000}s" else "$ms", on = st.holdMs == ms, modifier = Modifier.weight(1f)) { upd { it.copy(holdMs = ms) } } }
@@ -162,6 +168,8 @@ private fun StepEditor(mc: com.virtualtouch.studio.service.MacroController, st: 
             Stepper("Swipe X", "${st.swipeDx.toInt()} px", { upd { it.copy(swipeDx = it.swipeDx - 20) } }, { upd { it.copy(swipeDx = it.swipeDx + 20) } })
             Stepper("Swipe Y", "${st.swipeDy.toInt()} px", { upd { it.copy(swipeDy = it.swipeDy - 20) } }, { upd { it.copy(swipeDy = it.swipeDy + 20) } })
         }
+        }
+        if (sec == "MATCH") Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Stepper("Match strictness", "${(st.threshold * 100).toInt()}%", { upd { it.copy(threshold = (it.threshold - 0.01f).coerceAtLeast(0.5f)) } }, { upd { it.copy(threshold = (it.threshold + 0.01f).coerceAtMost(0.99f)) } })
         Stepper("Cooldown", "${st.cooldownMs} ms", { upd { it.copy(cooldownMs = (it.cooldownMs - 250).coerceAtLeast(0L)) } }, { upd { it.copy(cooldownMs = it.cooldownMs + 250) } })
         Stepper("Max presses (0=∞)", "${st.maxFires}", { upd { it.copy(maxFires = (it.maxFires - 1).coerceAtLeast(0)) } }, { upd { it.copy(maxFires = it.maxFires + 1) } })
@@ -172,6 +180,8 @@ private fun StepEditor(mc: com.virtualtouch.studio.service.MacroController, st: 
             Text(if (full) "Search: whole screen" else "Search: limited area", color = Mute, fontSize = 11.sp, modifier = Modifier.weight(1f))
             if (!full) Chip("Reset") { upd { it.copy(regionL = 0f, regionT = 0f, regionR = 1f, regionB = 1f) } }
         }
+        }
+        if (sec == "CTX") Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text("Context near target (${st.anchors.size})", color = Mute, fontSize = 11.sp)
         if (st.anchors.isNotEmpty()) Chip(if (st.requireAllAnchors) "Need ALL context" else "Need ANY context", on = st.requireAllAnchors) { upd { it.copy(requireAllAnchors = !it.requireAllAnchors) } }
         st.anchors.forEach { a ->
@@ -184,6 +194,7 @@ private fun StepEditor(mc: com.virtualtouch.studio.service.MacroController, st: 
                 }
                 Stepper("Within", "${a.maxDistPx.toInt()} px", { upd { s -> s.copy(anchors = s.anchors.map { if (it.id == a.id) it.copy(maxDistPx = (it.maxDistPx - 25f).coerceAtLeast(40f)) else it }) } }, { upd { s -> s.copy(anchors = s.anchors.map { if (it.id == a.id) it.copy(maxDistPx = it.maxDistPx + 25f) else it }) } })
             }
+        }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip("Test now", color = Color(0xFF166534), modifier = Modifier.weight(1f)) { mc.testStep(st) }
