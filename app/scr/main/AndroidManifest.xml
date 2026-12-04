@@ -25,13 +25,8 @@
 
         <activity
             android:name=".ui.ButtonDesignerActivity"
-            android:exported="true"
-            android:label="Button Designer">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="false"
+            android:label="Button Designer" />
 
         <service
             android:name=".service.TouchOverlayService"
