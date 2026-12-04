@@ -1,6 +1,8 @@
 package com.virtualtouch.studio.service
 
 import android.app.Activity
+import com.virtualtouch.studio.model.MacroRepo
+import com.virtualtouch.studio.ui.MacroTab
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -109,6 +111,20 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
     val detectedBoxes = mutableStateOf<List<OcrDetectedBox>>(emptyList())
     val ocrLogs = mutableStateListOf<String>()
 
+    val macro by lazy { MacroController(this) }
+    fun ocrEngineRef() = ocrEngine
+    fun windowManagerRef() = windowManager
+    fun metrics() = screenMetrics()
+    fun log(msg: String) = addLog(msg)
+    fun createComposeView(): ComposeView = createLifecycleComposeView()
+
+    fun setOverlaysVisible(visible: Boolean) {
+        val v = if (visible) View.VISIBLE else View.INVISIBLE
+        bubbleView?.visibility = v
+        boundingBoxView?.visibility = v
+        panelView?.visibility = if (visible && isPanelExpanded.value) View.VISIBLE else View.GONE
+    }
+
     private val lastRuleFireMap = ConcurrentHashMap<String, Long>()
 
     override fun onCreate() {
@@ -120,6 +136,8 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
 
         val (sw, sh, dpi) = screenMetrics()
         ocrEngine = ScreenOcrEngine(this, sw, sh, dpi)
+        MacroRepo.init(this)
+        ocrEngine.wantFrames = { macro.wantsFrames }
 
         settings.value = store.loadSettings()
         ocrRules.addAll(store.loadRules())
@@ -148,6 +166,7 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        macro.shutdown()
         ocrEngine.shutdown()
         listOf(panelView, bubbleView, boundingBoxView).forEach { v ->
             if (v != null) runCatching { windowManager.removeView(v) }
@@ -171,7 +190,7 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
             resultData = resultData,
             getIntervalMs = { settings.value.scanIntervalMs },
             getRules = { ocrRules.toList() },
-            isOcrEnabled = { settings.value.ocrEnabled }
+            isOcrEnabled = { settings.value.ocrEnabled || macro.watching.value || macro.scriptRunning.value }
         ) { boxes, matchedBox, matchedRule ->
             detectedBoxes.value = boxes
             if (matchedBox != null && matchedRule != null && settings.value.autoTapEnabled) {
@@ -247,6 +266,8 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
             setContent {
                 val showBoxes by settings
                 val boxes by detectedBoxes
+                val hl by macro.highlights
+                if (hl.isNotEmpty()) OcrBoundingBoxesCanvas(hl, Color(0xFFF59E0B), Color(0xFFF59E0B))
                 if (showBoxes.showBoundingBoxes && boxes.isNotEmpty()) OcrBoundingBoxesCanvas(boxes, Color(showBoxes.boxColorHex), Color(showBoxes.matchBoxColorHex))
             }
         }
@@ -417,7 +438,7 @@ private fun OverlayStudioPanel(service: TouchOverlayService, onClose: () -> Unit
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("LIVE_GUI" to "Live GUI", "CODE_EDITOR" to "Edit GUI Code", "OCR_FEED" to "OCR Logs").forEach { (id, label) ->
+            listOf("LIVE_GUI" to "Live GUI", "MACRO" to "Macro", "CODE_EDITOR" to "GUI Code", "OCR_FEED" to "Logs").forEach { (id, label) ->
                 val selected = tab == id
                 Box(Modifier.weight(1f).clip(RoundedCornerShape(7.dp)).background(if (selected) Color(0xFF1E293B) else Color(0xFF141B29)).border(1.dp, if (selected) accent else Color(0xFF334155), RoundedCornerShape(7.dp)).clickable { service.activeOverlayTab.value = id }.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
                     Text(label, color = Color(0xFFF8FAFC), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -430,6 +451,7 @@ private fun OverlayStudioPanel(service: TouchOverlayService, onClose: () -> Unit
                 "LIVE_GUI" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     RenderDynamicWidgets(nodes = widgets, settings = currentSettings, onAction = { act, a1, a2 -> service.handleDynamicAction(act, a1, a2) })
                 }
+                "MACRO" -> MacroTab(service)
                 "CODE_EDITOR" -> {
                     var draft by remember { mutableStateOf(service.liveCode.value) }
                     var status by remember { mutableStateOf("Edit GUI & OCR rules below, then press Save & Apply.") }

@@ -33,7 +33,7 @@ class VirtualTouchAccessibilityService : AccessibilityService() {
 
     fun dispatchTap(x: Float, y: Float, durationMs: Long = 70L, onDone: ((Boolean) -> Unit)? = null) {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(20L, 4000L))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(20L, 60000L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
@@ -58,7 +58,7 @@ class VirtualTouchAccessibilityService : AccessibilityService() {
             moveTo(startX, startY)
             lineTo(endX, endY)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(40L, 6000L))
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(40L, 60000L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {

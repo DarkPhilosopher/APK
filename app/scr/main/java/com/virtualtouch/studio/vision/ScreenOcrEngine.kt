@@ -16,6 +16,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.virtualtouch.studio.model.OcrAutoTapRule
 import com.virtualtouch.studio.model.OcrDetectedBox
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ScreenOcrEngine(
@@ -31,6 +32,15 @@ class ScreenOcrEngine(
     private val isProcessing = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var loopRunnable: Runnable? = null
+
+    @Volatile var lastFrame: Bitmap? = null
+        private set
+    @Volatile var lastFrameTime = 0L
+        private set
+    var frameListener: ((Bitmap) -> Unit)? = null
+    var wantFrames: () -> Boolean = { false }
+    private val worker = Executors.newSingleThreadExecutor()
+    private val workerBusy = AtomicBoolean(false)
 
     val isCapturing: Boolean get() = mediaProjection != null && virtualDisplay != null
 
@@ -67,7 +77,8 @@ class ScreenOcrEngine(
             val ticker = object : Runnable {
                 override fun run() {
                     if (!isCapturing) return
-                    if (isOcrEnabled()) captureAndAnalyze(getRules(), onBoxesUpdated)
+                    val ocr = isOcrEnabled()
+                    if (ocr || wantFrames()) captureAndAnalyze(getRules(), ocr, onBoxesUpdated)
                     else onBoxesUpdated(emptyList(), null, null)
                     if (isCapturing) mainHandler.postDelayed(this, getIntervalMs().coerceIn(500L, 3000L))
                 }
@@ -84,20 +95,12 @@ class ScreenOcrEngine(
     }
 
     fun scanOnce(rules: List<OcrAutoTapRule>, onBoxesUpdated: (List<OcrDetectedBox>, OcrDetectedBox?, OcrAutoTapRule?) -> Unit) {
-        captureAndAnalyze(rules, onBoxesUpdated)
+        captureAndAnalyze(rules, true, onBoxesUpdated)
     }
 
-    private fun captureAndAnalyze(
-        rules: List<OcrAutoTapRule>,
-        onBoxesUpdated: (List<OcrDetectedBox>, OcrDetectedBox?, OcrAutoTapRule?) -> Unit
-    ) {
-        val reader = imageReader ?: return
-        if (!isProcessing.compareAndSet(false, true)) return
-        val image = try { reader.acquireLatestImage() } catch (_: IllegalStateException) { null } catch (_: RuntimeException) { null }
-        if (image == null) {
-            isProcessing.set(false)
-            return
-        }
+    private fun grabFrame(): Bitmap? {
+        val reader = imageReader ?: return null
+        val image = try { reader.acquireLatestImage() } catch (_: IllegalStateException) { null } catch (_: RuntimeException) { null } ?: return null
         val bitmap = try {
             val plane = image.planes[0]
             val pixelStride = plane.pixelStride
@@ -110,10 +113,24 @@ class ScreenOcrEngine(
         } finally {
             image.close()
         }
-        if (bitmap == null) {
-            isProcessing.set(false)
-            return
+        if (bitmap != null) { lastFrame = bitmap; lastFrameTime = System.currentTimeMillis() }
+        return bitmap
+    }
+
+    private fun captureAndAnalyze(
+        rules: List<OcrAutoTapRule>,
+        runOcr: Boolean,
+        onBoxesUpdated: (List<OcrDetectedBox>, OcrDetectedBox?, OcrAutoTapRule?) -> Unit
+    ) {
+        val fresh = grabFrame()
+        val listener = frameListener
+        val frame = fresh ?: lastFrame
+        if (listener != null && frame != null && workerBusy.compareAndSet(false, true)) {
+            worker.execute { try { listener(frame) } finally { workerBusy.set(false) } }
         }
+        val bitmap = fresh
+        if (!runOcr || bitmap == null) return
+        if (!isProcessing.compareAndSet(false, true)) return
         try {
             recognizer.process(InputImage.fromBitmap(bitmap, 0))
                 .addOnSuccessListener { visionText ->
@@ -133,14 +150,24 @@ class ScreenOcrEngine(
                     }
                     onBoxesUpdated(detected, matchBox, matchRule)
                 }
-                .addOnCompleteListener {
-                    if (!bitmap.isRecycled) bitmap.recycle()
-                    isProcessing.set(false)
-                }
+                .addOnCompleteListener { isProcessing.set(false) }
         } catch (_: RuntimeException) {
-            if (!bitmap.isRecycled) bitmap.recycle()
             isProcessing.set(false)
         }
+    }
+
+    fun recognize(bitmap: Bitmap, onDone: (List<OcrDetectedBox>) -> Unit) {
+        try {
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { vt ->
+                    onDone(vt.textBlocks.flatMap { it.lines }.mapNotNull { l ->
+                        val r = l.boundingBox ?: return@mapNotNull null
+                        val t = l.text.trim()
+                        if (t.isEmpty()) null else OcrDetectedBox(t, r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
+                    })
+                }
+                .addOnFailureListener { onDone(emptyList()) }
+        } catch (_: RuntimeException) { onDone(emptyList()) }
     }
 
     fun stopProjection() = cleanupProjection(stopToken = true)
@@ -160,6 +187,7 @@ class ScreenOcrEngine(
 
     fun shutdown() {
         stopProjection()
+        worker.shutdownNow()
         try { recognizer.close() } catch (_: RuntimeException) { }
     }
 }
