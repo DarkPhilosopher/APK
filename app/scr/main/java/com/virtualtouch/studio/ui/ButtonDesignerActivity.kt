@@ -1,0 +1,269 @@
+package com.virtualtouch.studio.ui
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.flow.collect
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.UUID
+import kotlin.math.roundToInt
+
+@Serializable
+private data class ShapeVertex(val x: Float, val y: Float)
+
+@Serializable
+private data class DesignedButton(
+    val id: String,
+    val label: String = "Button",
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val widthDp: Float = 112f,
+    val heightDp: Float = 48f,
+    val rotation: Float = 0f,
+    val cornerDp: Float = 12f,
+    val borderDp: Float = 1f,
+    val colorHex: String = "1E293B",
+    val variable: String = "",
+    val targetButtonId: String = "",
+    val page: Int = 0,
+    val vertices: List<ShapeVertex> = emptyList()
+)
+
+@Serializable
+private data class DesignerDocument(val buttons: List<DesignedButton> = emptyList(), val pageCount: Int = 1)
+
+/** A visual, on-device layout designer. It edits runtime layout data, not compiled APK Kotlin. */
+class ButtonDesignerActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme { ButtonDesignerScreen(File(filesDir, "button_designer.json")) } }
+    }
+}
+
+@Composable
+private fun ButtonDesignerScreen(file: File) {
+    val json = remember { Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true } }
+    val initial = remember { runCatching { json.decodeFromString<DesignerDocument>(file.takeIf { it.exists() }?.readText().orEmpty()) }.getOrDefault(DesignerDocument()) }
+    val buttons = remember { mutableStateListOf<DesignedButton>().apply { addAll(initial.buttons) } }
+    val pressed = remember { mutableStateMapOf<String, Boolean>() }
+    val variableValues = remember { mutableStateMapOf<String, Boolean>() }
+    var selectedId by remember { mutableStateOf(buttons.firstOrNull()?.id) }
+    var page by remember { mutableStateOf(0) }
+    var pageCount by remember { mutableStateOf(initial.pageCount.coerceAtLeast(1)) }
+    var editingVertices by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("Drag to position; use two fingers to move/rotate. Save stores the layout locally.") }
+    var rotationStep by remember { mutableStateOf("15") }
+    val selected = buttons.firstOrNull { it.id == selectedId }
+    val pageButtons = buttons.filter { it.page == page }
+    val selectedIndex = buttons.indexOfFirst { it.id == selectedId }
+    val accent = Color(0xFF38BDF8)
+
+    fun updateSelected(transform: (DesignedButton) -> DesignedButton) {
+        val index = buttons.indexOfFirst { it.id == selectedId }
+        if (index >= 0) buttons[index] = transform(buttons[index])
+    }
+    fun save() {
+        runCatching { file.writeText(json.encodeToString(DesignerDocument(buttons.toList(), pageCount))) }
+            .onSuccess { status = "Saved ${buttons.size} buttons to app storage." }
+            .onFailure { status = "Save failed: ${it.message}" }
+    }
+    fun addButton() {
+        val item = DesignedButton(id = "button-${UUID.randomUUID().toString().take(8)}", x = 20f, y = 20f, page = page)
+        buttons.add(item)
+        selectedId = item.id
+        status = "Button spawned. Drag it into place, then edit its properties below."
+    }
+
+    Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0F17)) {
+        Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Visual Button Designer", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("Positions are preview-canvas pixels; ratios are relative to its width and height.", color = Color(0xFF94A3B8), fontSize = 11.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(onClick = ::addButton) { Text("+ Spawn at center") }
+                Button(onClick = { editingVertices = !editingVertices }) { Text(if (editingVertices) "Finish shape" else "Edit shape") }
+                Button(onClick = ::save) { Text("Save") }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF111827)).border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))) {
+                val density = LocalDensity.current
+                val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                Canvas(Modifier.fillMaxSize()) {
+                    val grid = 40.dp.toPx()
+                    var gx = 0f
+                    while (gx < size.width) { drawLine(Color(0xFF1E293B), Offset(gx, 0f), Offset(gx, size.height), 1f); gx += grid }
+                    var gy = 0f
+                    while (gy < size.height) { drawLine(Color(0xFF1E293B), Offset(0f, gy), Offset(size.width, gy), 1f); gy += grid }
+                }
+                pageButtons.forEach { item ->
+                    val interaction = remember(item.id) { MutableInteractionSource() }
+                    LaunchedEffect(interaction, item.id) {
+                        interaction.interactions.collect { event ->
+                            when (event) {
+                                is PressInteraction.Press -> { pressed[item.id] = true; if (item.variable.isNotBlank()) variableValues[item.variable] = true }
+                                is PressInteraction.Release, is PressInteraction.Cancel -> { pressed[item.id] = false; if (item.variable.isNotBlank()) variableValues[item.variable] = false }
+                            }
+                        }
+                    }
+                    val shape = if (item.vertices.size >= 3) RoundedCornerShape(0.dp) else RoundedCornerShape(item.cornerDp.dp)
+                    Box(
+                        Modifier.offset { IntOffset(item.x.roundToInt(), item.y.roundToInt()) }
+                            .width(item.widthDp.dp).height(item.heightDp.dp)
+                            .graphicsLayer { rotationZ = item.rotation }
+                            .clip(shape)
+                            .background(parseColor(item.colorHex))
+                            .border(item.borderDp.dp, if (item.id == selectedId) accent else Color(0xFF94A3B8), shape)
+                            .clickable(interactionSource = interaction, indication = null) {
+                                selectedId = item.id
+                                val target = item.targetButtonId
+                                if (target.isNotBlank()) pressed[target] = true
+                                if (item.variable.isNotBlank()) variableValues[item.variable] = true
+                            }
+                            .pointerInput(item.id, rotationStep, canvasWidthPx, canvasHeightPx) {
+                                detectTransformGestures { _, pan, _, rotation ->
+                                    val step = rotationStep.toFloatOrNull()?.coerceIn(1f, 180f) ?: 15f
+                                    val nextAngle = item.rotation + rotation
+                                    val snapped = (nextAngle / step).roundToInt() * step
+                                    val index = buttons.indexOfFirst { it.id == item.id }
+                                    if (index >= 0) buttons[index] = buttons[index].copy(
+                                        x = (buttons[index].x + pan.x).coerceIn(0f, (canvasWidthPx - size.width).coerceAtLeast(0f)),
+                                        y = (buttons[index].y + pan.y).coerceIn(0f, (canvasHeightPx - size.height).coerceAtLeast(0f)),
+                                        rotation = snapped
+                                    )
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (item.vertices.size >= 3) Canvas(Modifier.fillMaxSize()) {
+                            val path = Path().apply {
+                                moveTo(item.vertices.first().x * size.width, item.vertices.first().y * size.height)
+                                item.vertices.drop(1).forEach { lineTo(it.x * size.width, it.y * size.height) }
+                                close()
+                            }
+                            drawPath(path, Color.Transparent, style = Stroke(width = item.borderDp.dp.toPx()))
+                        }
+                        Text(item.label, color = Color.White, fontSize = 12.sp, maxLines = 2)
+                    }
+                }
+                if (editingVertices && selected != null) {
+                    Canvas(Modifier.fillMaxSize().pointerInput(selected.id) {
+                        detectTapGestures { point ->
+                            val index = buttons.indexOfFirst { it.id == selected.id }
+                            if (index >= 0) {
+                                val b = buttons[index]
+                                val vx = ((point.x - b.x) / (b.widthDp.dp.toPx())).coerceIn(0f, 1f)
+                                val vy = ((point.y - b.y) / (b.heightDp.dp.toPx())).coerceIn(0f, 1f)
+                                buttons[index] = b.copy(vertices = b.vertices + ShapeVertex(vx, vy))
+                            }
+                        }
+                    }) {
+                        selected.vertices.forEach { v -> drawCircle(accent, 5.dp.toPx(), Offset(selected.x + v.x * selected.widthDp.dp.toPx(), selected.y + v.y * selected.heightDp.dp.toPx())) }
+                    }
+                }
+                Text(
+                    "Page ${page + 1} · ${canvasWidthPx.roundToInt()}×${canvasHeightPx.roundToInt()} px",
+                    color = Color(0xFFCBD5E1), fontSize = 10.sp, modifier = Modifier.align(Alignment.TopStart).padding(5.dp)
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { page = (page - 1).coerceAtLeast(0) }, enabled = page > 0) { Text("← Previous") }
+                Text("${page + 1} / $pageCount", color = Color.White)
+                Button(onClick = { pageCount += 1; page += 1 }) { Text("+ Page →") }
+            }
+            Column(Modifier.fillMaxWidth().weight(0.82f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("Button properties · ${selected?.id ?: "none selected"}", color = accent, fontWeight = FontWeight.Bold)
+                if (selected != null) {
+                    EditorField("Label", selected.label) { v -> updateSelected { it.copy(label = v) } }
+                    EditorField("Identity (readable ID)", selected.id) { v -> updateSelected { it.copy(id = v) }; selectedId = v }
+                    EditorField("X px / ratio ${ratio(selected.x, canvasWidthPx)}", selected.x.toString()) { v -> v.toFloatOrNull()?.let { updateSelected { b -> b.copy(x = it.coerceIn(0f, canvasWidthPx)) } } }
+                    EditorField("Y px / ratio ${ratio(selected.y, canvasHeightPx)}", selected.y.toString()) { v -> v.toFloatOrNull()?.let { updateSelected { b -> b.copy(y = it.coerceIn(0f, canvasHeightPx)) } } }
+                    EditorField("Rotation ${selected.rotation}° · increment", rotationStep) { rotationStep = it; it.toFloatOrNull()?.let { step -> updateSelected { b -> b.copy(rotation = (b.rotation / step.coerceAtLeast(1f)).roundToInt() * step.coerceAtLeast(1f)) } } }
+                    EditorField("Width dp", selected.widthDp.toString()) { v -> v.toFloatOrNull()?.let { n -> updateSelected { it.copy(widthDp = n.coerceIn(24f, 500f)) } } }
+                    EditorField("Height dp", selected.heightDp.toString()) { v -> v.toFloatOrNull()?.let { n -> updateSelected { it.copy(heightDp = n.coerceIn(20f, 300f)) } } }
+                    EditorField("Corner radius dp (0 = sharp)", selected.cornerDp.toString()) { v -> v.toFloatOrNull()?.let { n -> updateSelected { it.copy(cornerDp = n.coerceIn(0f, 80f), vertices = if (n == 0f) it.vertices else emptyList()) } } }
+                    EditorField("Border thickness dp", selected.borderDp.toString()) { v -> v.toFloatOrNull()?.let { n -> updateSelected { it.copy(borderDp = n.coerceIn(0f, 20f)) } } }
+                    EditorField("RGB hex, e.g. 38BDF8", selected.colorHex) { v -> updateSelected { it.copy(colorHex = v.removePrefix("#").take(8)) } }
+                    EditorField("Output variable", selected.variable) { v -> updateSelected { it.copy(variable = v) } }
+                    EditorField("Target button ID", selected.targetButtonId) { v -> updateSelected { it.copy(targetButtonId = v) } }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = { updateSelected { it.copy(vertices = it.vertices.dropLast(1)) } }, enabled = selected.vertices.isNotEmpty()) { Text("Undo vertex") }
+                        Button(onClick = { updateSelected { it.copy(vertices = emptyList()) }; editingVertices = false }) { Text("Reset shape") }
+                        Button(onClick = { updateSelected { it.copy(page = page) } }) { Text("Stick to page") }
+                        Button(onClick = { if (selectedIndex >= 0) buttons.removeAt(selectedIndex); selectedId = buttons.firstOrNull()?.id }) { Text("Delete") }
+                    }
+                }
+                Text("Output states (1 = pressed/held, 0 = released)", color = Color.White, fontWeight = FontWeight.SemiBold)
+                buttons.forEach { b -> Text("${b.id}=${if (pressed[b.id] == true) 1 else 0}  ${b.variable.ifBlank { "(no variable)" }}=${if (variableValues[b.variable] == true) 1 else 0}", color = Color(0xFFCBD5E1), fontSize = 11.sp) }
+                Text(status, color = Color(0xFF94A3B8), fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorField(label: String, value: String, onChange: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, color = Color(0xFFCBD5E1), fontSize = 10.sp, modifier = Modifier.weight(1f))
+        BasicTextField(value, onChange, singleLine = true, textStyle = TextStyle(color = Color.White, fontSize = 11.sp), modifier = Modifier.weight(1f).background(Color(0xFF1E293B), RoundedCornerShape(4.dp)).padding(6.dp))
+    }
+}
+
+private fun parseColor(raw: String): Color {
+    val value = raw.removePrefix("#").toLongOrNull(16) ?: 0xFF1E293B
+    return Color(if (raw.length <= 6) (0xFF000000L or value) else value)
+}
+
+private fun ratio(value: Float, extent: Float): String = if (extent <= 0f) "0.000" else "%.3f".format(value / extent)
