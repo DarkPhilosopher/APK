@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -111,6 +112,8 @@ private fun ButtonDesignerScreen(file: File) {
     val pageButtons = buttons.filter { it.page == page }
     val selectedIndex = buttons.indexOfFirst { it.id == selectedId }
     val accent = Color(0xFF38BDF8)
+    var canvasWidthPx by remember { mutableStateOf(1f) }
+    var canvasHeightPx by remember { mutableStateOf(1f) }
 
     fun updateSelected(transform: (DesignedButton) -> DesignedButton) {
         val index = buttons.indexOfFirst { it.id == selectedId }
@@ -139,8 +142,8 @@ private fun ButtonDesignerScreen(file: File) {
             }
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF111827)).border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))) {
                 val density = LocalDensity.current
-                val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-                val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+                canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+                canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
                 Canvas(Modifier.fillMaxSize()) {
                     val grid = 40.dp.toPx()
                     var gx = 0f
