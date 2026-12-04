@@ -81,6 +81,8 @@ private data class DesignedButton(
     val variable: String = "",
     val targetButtonId: String = "",
     val page: Int = 0,
+    val kind: String = "BUTTON",
+    val groupId: String = "",
     val vertices: List<ShapeVertex> = emptyList()
 )
 
@@ -105,11 +107,12 @@ private fun ButtonDesignerScreen(file: File) {
     var selectedId by remember { mutableStateOf(buttons.firstOrNull()?.id) }
     var page by remember { mutableStateOf(0) }
     var pageCount by remember { mutableStateOf(initial.pageCount.coerceAtLeast(1)) }
-    var editingVertices by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf("MOVE") }
+    var moveGroup by remember { mutableStateOf(true) }
     var status by remember { mutableStateOf("Drag to position; use two fingers to move, pinch to resize, and rotate. Save stores the layout locally.") }
     var rotationStep by remember { mutableStateOf("15") }
     val selected = buttons.firstOrNull { it.id == selectedId }
-    val pageButtons = buttons.filter { it.page == page }
+    val pageButtons = buttons.filter { it.page == page }.sortedBy { if (it.kind == "PANEL") 0 else 1 }
     val selectedIndex = buttons.indexOfFirst { it.id == selectedId }
     val accent = Color(0xFF38BDF8)
     var canvasWidthPx by remember { mutableStateOf(1f) }
@@ -131,15 +134,57 @@ private fun ButtonDesignerScreen(file: File) {
         status = "Button spawned. Drag it into place, then edit its properties below."
     }
 
+    fun addPanel() {
+        val id = "panel-${UUID.randomUUID().toString().take(8)}"
+        val item = DesignedButton(id = id, label = "Panel", x = 20f, y = 20f, widthDp = 240f, heightDp = 160f, cornerDp = 16f, colorHex = "334155", kind = "PANEL", groupId = "grp-$id", page = page)
+        buttons.add(item)
+        selectedId = item.id
+        mode = "ATTACH"
+        status = "Panel spawned. In Attach mode, select a button then tap the panel to stick it on."
+    }
+    fun attachSelectedTo(targetId: String) {
+        val target = buttons.firstOrNull { it.id == targetId } ?: return
+        val group = target.groupId.ifBlank { "grp-${UUID.randomUUID().toString().take(6)}" }
+        val si = buttons.indexOfFirst { it.id == selectedId }
+        val ti = buttons.indexOfFirst { it.id == targetId }
+        if (si < 0 || ti < 0) return
+        buttons[ti] = buttons[ti].copy(groupId = group)
+        buttons[si] = buttons[si].copy(groupId = group)
+        status = "Attached ${buttons[si].id} to group of ${target.id}."
+    }
+
     Surface(Modifier.fillMaxSize(), color = Color(0xFF0B0F17)) {
         Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Visual Button Designer", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             Text("Positions are preview-canvas pixels; ratios are relative to its width and height.", color = Color(0xFF94A3B8), fontSize = 11.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = ::addButton) { Text("+ Spawn at center") }
-                Button(onClick = { editingVertices = !editingVertices }) { Text(if (editingVertices) "Finish shape" else "Edit shape") }
+                Button(onClick = ::addPanel) { Text("+ Panel") }
                 Button(onClick = ::save) { Text("Save") }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("MOVE" to "Position", "SIZE" to "Size", "SHAPE" to "Shape", "ATTACH" to "Attach").forEach { (id, label) ->
+                    Button(
+                        onClick = { mode = id },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 2.dp),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = if (mode == id) accent else Color(0xFF1E293B))
+                    ) { Text(label, fontSize = 11.sp, color = if (mode == id) Color(0xFF0B0F17) else Color.White) }
+                }
+            }
+            if (mode == "MOVE" || mode == "ATTACH") Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { moveGroup = !moveGroup }) { Text(if (moveGroup) "Moves: whole group" else "Moves: one part") }
+                Button(onClick = { updateSelected { it.copy(groupId = "") }; status = "Selected button is now ungrouped." }, enabled = selected?.groupId?.isNotBlank() == true) { Text("Ungroup") }
+            }
+            Text(
+                when (mode) {
+                    "MOVE" -> "Position: drag with one finger; two fingers rotate."
+                    "SIZE" -> "Size: pinch with two fingers on a button."
+                    "SHAPE" -> "Shape: tap the canvas to add vertices to the selected button."
+                    else -> "Attach: select a button, then tap another button/panel to join its group."
+                },
+                color = accent, fontSize = 11.sp
+            )
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF111827)).border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))) {
                 val density = LocalDensity.current
                 canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -170,24 +215,35 @@ private fun ButtonDesignerScreen(file: File) {
                             .background(parseColor(item.colorHex))
                             .border(item.borderDp.dp, if (item.id == selectedId) accent else Color(0xFF94A3B8), shape)
                             .clickable(interactionSource = interaction, indication = null) {
-                                selectedId = item.id
+                                if (mode == "ATTACH" && selectedId != null && selectedId != item.id) attachSelectedTo(item.id) else selectedId = item.id
                                 val target = item.targetButtonId
                                 if (target.isNotBlank()) pressed[target] = true
                                 if (item.variable.isNotBlank()) variableValues[item.variable] = true
                             }
-                            .pointerInput(item.id, rotationStep, canvasWidthPx, canvasHeightPx) {
+                            .pointerInput(item.id, rotationStep, canvasWidthPx, canvasHeightPx, mode, moveGroup) {
+                                if (mode != "MOVE" && mode != "SIZE") return@pointerInput
                                 detectTransformGestures { _, pan, zoom, rotation ->
-                                    val step = rotationStep.toFloatOrNull()?.coerceIn(1f, 180f) ?: 15f
-                                    val nextAngle = item.rotation + rotation
-                                    val snapped = (nextAngle / step).roundToInt() * step
                                     val index = buttons.indexOfFirst { it.id == item.id }
-                                    if (index >= 0) buttons[index] = buttons[index].copy(
-                                        x = (buttons[index].x + pan.x).coerceIn(0f, (canvasWidthPx - size.width).coerceAtLeast(0f)),
-                                        y = (buttons[index].y + pan.y).coerceIn(0f, (canvasHeightPx - size.height).coerceAtLeast(0f)),
-                                        widthDp = (buttons[index].widthDp * zoom).coerceIn(24f, 500f),
-                                        heightDp = (buttons[index].heightDp * zoom).coerceIn(20f, 300f),
-                                        rotation = snapped
-                                    )
+                                    if (index < 0) return@detectTransformGestures
+                                    val current = buttons[index]
+                                    if (mode == "SIZE") {
+                                        buttons[index] = current.copy(
+                                            widthDp = (current.widthDp * zoom).coerceIn(24f, 500f),
+                                            heightDp = (current.heightDp * zoom).coerceIn(20f, 300f)
+                                        )
+                                    } else {
+                                        val step = rotationStep.toFloatOrNull()?.coerceIn(1f, 180f) ?: 15f
+                                        val snapped = ((current.rotation + rotation) / step).roundToInt() * step
+                                        val members = if (moveGroup && current.groupId.isNotBlank()) buttons.indices.filter { buttons[it].groupId == current.groupId } else listOf(index)
+                                        members.forEach { i ->
+                                            val m = buttons[i]
+                                            buttons[i] = m.copy(
+                                                x = (m.x + pan.x).coerceIn(0f, (canvasWidthPx - size.width).coerceAtLeast(0f)),
+                                                y = (m.y + pan.y).coerceIn(0f, (canvasHeightPx - size.height).coerceAtLeast(0f)),
+                                                rotation = if (i == index) snapped else m.rotation
+                                            )
+                                        }
+                                    }
                                 }
                             },
                         contentAlignment = Alignment.Center
@@ -203,7 +259,7 @@ private fun ButtonDesignerScreen(file: File) {
                         Text(item.label, color = Color.White, fontSize = 12.sp, maxLines = 2)
                     }
                 }
-                if (editingVertices && selected != null) {
+                if (mode == "SHAPE" && selected != null) {
                     Canvas(Modifier.fillMaxSize().pointerInput(selected.id) {
                         detectTapGestures { point ->
                             val index = buttons.indexOfFirst { it.id == selected.id }
@@ -245,7 +301,7 @@ private fun ButtonDesignerScreen(file: File) {
                     EditorField("Target button ID", selected.targetButtonId) { v -> updateSelected { it.copy(targetButtonId = v) } }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = { updateSelected { it.copy(vertices = it.vertices.dropLast(1)) } }, enabled = selected.vertices.isNotEmpty()) { Text("Undo vertex") }
-                        Button(onClick = { updateSelected { it.copy(vertices = emptyList()) }; editingVertices = false }) { Text("Reset shape") }
+                        Button(onClick = { updateSelected { it.copy(vertices = emptyList()) } }) { Text("Reset shape") }
                         Button(onClick = { updateSelected { it.copy(page = page) } }) { Text("Stick to page") }
                         Button(onClick = { if (selectedIndex >= 0) buttons.removeAt(selectedIndex); selectedId = buttons.firstOrNull()?.id }) { Text("Delete") }
                     }
