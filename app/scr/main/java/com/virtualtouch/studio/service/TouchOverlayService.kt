@@ -1,6 +1,16 @@
 package com.virtualtouch.studio.service
 
 import android.app.Activity
+import androidx.compose.foundation.horizontalScroll
+import com.virtualtouch.studio.mini.MiniNo
+import com.virtualtouch.studio.mini.MiniError
+import com.virtualtouch.studio.mini.MiniRepo
+import com.virtualtouch.studio.mini.MiniRuntime
+import com.virtualtouch.studio.perf.PerfMonitor
+import com.virtualtouch.studio.ui.AppsTab
+import com.virtualtouch.studio.ui.PerfTab
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import com.virtualtouch.studio.model.MacroRepo
 import com.virtualtouch.studio.ui.MacroTab
 import android.app.Notification
@@ -112,6 +122,56 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
     val ocrLogs = mutableStateListOf<String>()
 
     val macro by lazy { MacroController(this) }
+    val perf by lazy { PerfMonitor(this) }
+    val hub by lazy { ModuleHub(this) }
+    val minis by lazy { MiniRuntime(this) }
+
+    private fun gesture(block: (VirtualTouchAccessibilityService, (Boolean) -> Unit) -> Unit): Boolean {
+        val a = VirtualTouchAccessibilityService.instance ?: return false
+        val latch = CountDownLatch(1)
+        var ok = false
+        block(a) { ok = it; latch.countDown() }
+        latch.await(65, TimeUnit.SECONDS)
+        return ok
+    }
+
+    private fun coord(v: Any?, total: Int): Float = when (v) {
+        is Double -> v.toFloat()
+        is String -> if (v.endsWith("%")) (v.dropLast(1).toFloatOrNull() ?: 50f) / 100f * total else v.toFloatOrNull() ?: throw MiniError("Bad coordinate '$v'")
+        else -> throw MiniError("Bad coordinate")
+    }
+
+    private fun ms(v: Any?, def: Long) = (v as? Double)?.toLong() ?: def
+
+    fun miniDevice(name: String, a: List<Any?>): Any? {
+        val (sw, sh, _) = screenMetrics()
+        val snap = perf.snap.value
+        return when (name) {
+            "tap" -> gesture { g, d -> g.dispatchTap(coord(a[0], sw), coord(a[1], sh), 70L, d) }
+            "hold", "press" -> gesture { g, d -> g.dispatchTap(coord(a[0], sw), coord(a[1], sh), ms(a.getOrNull(2), 700L), d) }
+            "swipe" -> gesture { g, d -> g.dispatchSwipe(coord(a[0], sw), coord(a[1], sh), coord(a[2], sw), coord(a[3], sh), ms(a.getOrNull(4), 300L), d) }
+            "screenW" -> sw.toDouble()
+            "screenH" -> sh.toDouble()
+            "found" -> macro.findNow(a[0].toString()) != null
+            "tapFound" -> {
+                val m = macro.findNow(a[0].toString())
+                if (m == null) false else gesture { g, d -> g.dispatchTap(m.x + m.step.offsetX, m.y + m.step.offsetY, ms(a.getOrNull(1), 70L), d) }
+            }
+            "cpu" -> snap.appCpu.toDouble()
+            "gpu" -> snap.gpu.toDouble()
+            "mem" -> (100f - snap.memFreePct).toDouble()
+            "temp" -> snap.tempC.toDouble()
+            "battery" -> snap.battery.toDouble()
+            "lag" -> snap.lagMs.toDouble()
+            "load" -> snap.level.toDouble()
+            "overloaded" -> snap.level >= 2
+            "module" -> {
+                val m = hub.find(a[0].toString()) ?: throw MiniError("No module '${a[0]}'")
+                if (a.size > 1) { m.setOn(a[1] == true || a[1] == 1.0); null } else m.isOn()
+            }
+            else -> MiniNo
+        }
+    }
     fun ocrEngineRef() = ocrEngine
     fun windowManagerRef() = windowManager
     fun metrics() = screenMetrics()
@@ -147,6 +207,9 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
         startForegroundWithTypes(createNotification())
         attachBoundingBoxOverlay()
         attachBubbleOverlay()
+        MiniRepo.init(this)
+        perf.start { hub.onSample(it) }
+        MiniRepo.apps.value.filter { it.autoStart }.forEach { minis.start(it.id) }
         _isRunning.value = true
     }
 
@@ -166,6 +229,8 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        minis.stopAll()
+        perf.stop()
         macro.shutdown()
         ocrEngine.shutdown()
         listOf(panelView, bubbleView, boundingBoxView).forEach { v ->
@@ -188,7 +253,7 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
         ocrEngine.startProjection(
             resultCode = resultCode,
             resultData = resultData,
-            getIntervalMs = { settings.value.scanIntervalMs },
+            getIntervalMs = { (settings.value.scanIntervalMs * hub.throttle.value).toLong() },
             getRules = { ocrRules.toList() },
             isOcrEnabled = { settings.value.ocrEnabled || macro.watching.value || macro.scriptRunning.value }
         ) { boxes, matchedBox, matchedRule ->
@@ -437,10 +502,10 @@ private fun OverlayStudioPanel(service: TouchOverlayService, onClose: () -> Unit
             Box(Modifier.clip(RoundedCornerShape(7.dp)).background(Color(0xFF1E293B)).clickable { onClose() }.padding(horizontal = 10.dp, vertical = 6.dp)) { Text("Min", color = Color(0xFFF8FAFC), fontSize = 11.sp) }
         }
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("LIVE_GUI" to "Live", "MACRO" to "Macro", "GUIDE" to "Guide", "CODE_EDITOR" to "Code", "OCR_FEED" to "Logs").forEach { (id, label) ->
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("LIVE_GUI" to "Live", "MACRO" to "Macro", "APPS" to "Apps", "PERF" to "Perf", "GUIDE" to "Guide", "CODE_EDITOR" to "Code", "OCR_FEED" to "Logs").forEach { (id, label) ->
                 val selected = tab == id
-                Box(Modifier.weight(1f).clip(RoundedCornerShape(7.dp)).background(if (selected) Color(0xFF1E293B) else Color(0xFF141B29)).border(1.dp, if (selected) accent else Color(0xFF334155), RoundedCornerShape(7.dp)).clickable { service.activeOverlayTab.value = id }.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.clip(RoundedCornerShape(7.dp)).background(if (selected) Color(0xFF1E293B) else Color(0xFF141B29)).border(1.dp, if (selected) accent else Color(0xFF334155), RoundedCornerShape(7.dp)).clickable { service.activeOverlayTab.value = id }.padding(horizontal = 14.dp, vertical = 7.dp), contentAlignment = Alignment.Center) {
                     Text(label, color = Color(0xFFF8FAFC), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -452,6 +517,8 @@ private fun OverlayStudioPanel(service: TouchOverlayService, onClose: () -> Unit
                     RenderDynamicWidgets(nodes = widgets, settings = currentSettings, onAction = { act, a1, a2 -> service.handleDynamicAction(act, a1, a2) })
                 }
                 "MACRO" -> MacroTab(service)
+                "APPS" -> AppsTab(service)
+                "PERF" -> PerfTab(service)
                 "GUIDE" -> com.virtualtouch.studio.ui.TutorialContent()
                 "CODE_EDITOR" -> {
                     var draft by remember { mutableStateOf(service.liveCode.value) }

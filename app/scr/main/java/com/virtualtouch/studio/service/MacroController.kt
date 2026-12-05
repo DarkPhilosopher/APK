@@ -196,14 +196,16 @@ class MacroController(private val service: TouchOverlayService) {
 
     // ---------- scripts ----------
 
-    private suspend fun locate(target: String): MacroMatcher.Match? = withContext(Dispatchers.Default) {
-        val bmp = service.ocrEngineRef().lastFrame ?: return@withContext null
+    fun findNow(target: String): MacroMatcher.Match? {
+        val bmp = service.ocrEngineRef().lastFrame ?: return null
         val frame = FrameData(bmp)
         val ocr = service.detectedBoxes.value
         val step = MacroRepo.project.value.steps.firstOrNull { it.name.equals(target, true) }
             ?: MacroStep(id = "adhoc", name = target, text = target)
-        MacroMatcher.evaluate(step, frame, ocr)
+        return MacroMatcher.evaluate(step, frame, ocr)
     }
+
+    private suspend fun locate(target: String): MacroMatcher.Match? = withContext(Dispatchers.Default) { findNow(target) }
 
     fun runScript(src: String) {
         val (ops, errors) = ScriptParser.parse(src)
