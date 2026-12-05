@@ -1,6 +1,7 @@
 package com.virtualtouch.studio.service
 
 import android.app.Activity
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.horizontalScroll
 import com.virtualtouch.studio.mini.MiniNo
 import com.virtualtouch.studio.mini.MiniError
@@ -120,6 +121,35 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
     val ocrRules = mutableStateListOf<OcrAutoTapRule>()
     val detectedBoxes = mutableStateOf<List<OcrDetectedBox>>(emptyList())
     val ocrLogs = mutableStateListOf<String>()
+    data class StableBox(val box: OcrDetectedBox, val seenAt: Long, val flashAt: Long)
+    val displayBoxes = mutableStateOf<List<StableBox>>(emptyList())
+    private var lastThought = ""
+    private var lastLog = ""
+    private var lastLogRepeat = 1
+
+    // Keeps boxes at fixed positions between scans (no jitter, no flicker) and flashes them on each re-detection.
+    private fun stabilize(fresh: List<OcrDetectedBox>) {
+        val now = System.currentTimeMillis()
+        val old = displayBoxes.value.toMutableList()
+        val out = ArrayList<StableBox>()
+        val used = HashSet<Int>()
+        for (b in fresh) {
+            val tol = maxOf(24f, (b.bottom - b.top))
+            val i = old.indices.firstOrNull { it !in used && old[it].box.text == b.text && kotlin.math.abs(old[it].box.centerX - b.centerX) < tol && kotlin.math.abs(old[it].box.centerY - b.centerY) < tol }
+            if (i != null) {
+                used += i
+                out += StableBox(old[i].box.copy(matchedRuleId = b.matchedRuleId), now, now)
+            } else out += StableBox(b, now, now)
+        }
+        old.forEachIndexed { i, o -> if (i !in used && now - o.seenAt < 1200) out += o }
+        displayBoxes.value = out
+        val sig = fresh.map { it.text.trim() }.filter { it.isNotEmpty() }.sorted().joinToString("|")
+        if (sig != lastThought) {
+            lastThought = sig
+            if (fresh.isNotEmpty()) addLog("👁 sees ${fresh.size}: " + fresh.sortedBy { it.top }.take(8).joinToString(" · ") { it.text.take(18) })
+            else addLog("👁 sees nothing")
+        }
+    }
 
     val macro by lazy { MacroController(this) }
     val perf by lazy { PerfMonitor(this) }
@@ -258,6 +288,7 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
             isOcrEnabled = { settings.value.ocrEnabled || macro.watching.value || macro.scriptRunning.value }
         ) { boxes, matchedBox, matchedRule ->
             detectedBoxes.value = boxes
+            stabilize(boxes)
             if (matchedBox != null && matchedRule != null && settings.value.autoTapEnabled) {
                 val now = System.currentTimeMillis()
                 val last = lastRuleFireMap[matchedRule.id] ?: 0L
@@ -330,9 +361,9 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
         val view = createLifecycleComposeView().apply {
             setContent {
                 val showBoxes by settings
-                val boxes by detectedBoxes
+                val boxes by displayBoxes
                 val hl by macro.highlights
-                if (hl.isNotEmpty()) OcrBoundingBoxesCanvas(hl, Color(0xFFF59E0B), Color(0xFFF59E0B))
+                if (hl.isNotEmpty()) OcrBoundingBoxesCanvas(hl.map { StableBox(it, 0L, 0L) }, Color(0xFFF59E0B), Color(0xFFF59E0B))
                 if (showBoxes.showBoundingBoxes && boxes.isNotEmpty()) OcrBoundingBoxesCanvas(boxes, Color(showBoxes.boxColorHex), Color(showBoxes.matchBoxColorHex))
             }
         }
@@ -387,6 +418,12 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
     }
 
     private fun addLog(msg: String) {
+        if (msg == lastLog && ocrLogs.isNotEmpty()) {
+            lastLogRepeat++
+            ocrLogs[0] = "$msg  ×$lastLogRepeat"
+            return
+        }
+        lastLog = msg; lastLogRepeat = 1
         ocrLogs.add(0, msg)
         if (ocrLogs.size > 60) ocrLogs.removeRange(60, ocrLogs.size)
     }
@@ -463,16 +500,27 @@ class TouchOverlayService : LifecycleService(), SavedStateRegistryOwner {
 }
 
 @Composable
-private fun OcrBoundingBoxesCanvas(boxes: List<OcrDetectedBox>, normalColor: Color, matchedColor: Color) {
+private fun OcrBoundingBoxesCanvas(boxes: List<TouchOverlayService.StableBox>, normalColor: Color, matchedColor: Color) {
     val measurer = rememberTextMeasurer()
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    val flashing = boxes.any { now - it.flashAt < 450 }
+    LaunchedEffect(boxes) {
+        now = System.currentTimeMillis()
+        while (System.currentTimeMillis() - now < 500) {
+            androidx.compose.runtime.withFrameNanos { }
+            now = System.currentTimeMillis()
+        }
+    }
     Canvas(modifier = Modifier.fillMaxSize()) {
-        boxes.forEach { box ->
+        boxes.forEach { sb ->
+            val box = sb.box
             val isMatch = box.matchedRuleId != null
             val strokeColor = if (isMatch) matchedColor else normalColor
             val w = (box.right - box.left).coerceAtLeast(4f)
             val h = (box.bottom - box.top).coerceAtLeast(4f)
-            drawRect(color = strokeColor.copy(alpha = if (isMatch) 0.22f else 0.08f), topLeft = Offset(box.left, box.top), size = Size(w, h))
-            drawRect(color = strokeColor, topLeft = Offset(box.left, box.top), size = Size(w, h), style = Stroke(width = if (isMatch) 4f else 2f))
+            val flash = (1f - (now - sb.flashAt) / 450f).coerceIn(0f, 1f)
+            drawRect(color = strokeColor.copy(alpha = (if (isMatch) 0.18f else 0.06f) + 0.5f * flash), topLeft = Offset(box.left, box.top), size = Size(w, h))
+            drawRect(color = strokeColor, topLeft = Offset(box.left, box.top), size = Size(w, h), style = Stroke(width = (if (isMatch) 4f else 2f) + 3f * flash))
             val label = if (isMatch) "★ ${box.text}" else box.text
             val layout = measurer.measure(text = label.take(28), style = TextStyle(color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold))
             val tagTop = (box.top - layout.size.height - 4f).coerceAtLeast(0f)
